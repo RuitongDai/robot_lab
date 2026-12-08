@@ -443,15 +443,34 @@ def feet_contact(
     return reward
 
 
-def feet_contact_without_cmd(env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Reward feet contact"""
-    # extract the used quantities (to enable type-hinting)
-    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    # compute the reward
-    contact = contact_sensor.compute_first_contact(env.step_dt).torch[:, sensor_cfg.body_ids]
+def feet_contact_without_cmd(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg
+) -> torch.Tensor:
+    """Reward feet contact when commanded to stand."""
+    contact_sensor: ContactSensor = env.scene.sensors[
+        sensor_cfg.name
+    ]
+    contact = (
+        contact_sensor.data.current_contact_time.torch[
+            :, sensor_cfg.body_ids
+        ] > 0.0
+    )
     reward = torch.sum(contact, dim=-1).float()
-    reward *= torch.linalg.norm(env.command_manager.get_command(command_name), dim=1) < 0.1
-    reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 0.7) / 0.7
+    # 仅在无速度指令时生效
+    reward *= (
+        torch.linalg.norm(
+            env.command_manager.get_command(command_name),
+            dim=1
+        ) < 0.1
+    )
+    # 姿态系数
+    reward *= torch.clamp(
+        -env.scene["robot"].data.projected_gravity_b.torch[:, 2],
+        0.0,
+        0.7
+    ) / 0.7
     return reward
 
 
@@ -595,19 +614,19 @@ def feet_slide(
     )
     asset: RigidObject = env.scene[asset_cfg.name]
 
-    # feet_vel = asset.data.body_lin_vel_w.torch[:, asset_cfg.body_ids, :2]
-    # reward = torch.sum(feet_vel.norm(dim=-1) * contacts, dim=1)
+    feet_vel = asset.data.body_lin_vel_w.torch[:, asset_cfg.body_ids, :2]
+    reward = torch.sum(feet_vel.norm(dim=-1) * contacts, dim=1)
 
-    cur_footvel_translated = asset.data.body_lin_vel_w.torch[
-        :, asset_cfg.body_ids, :
-    ] - asset.data.root_lin_vel_w.torch[:, :].unsqueeze(1)
-    footvel_in_body_frame = math_utils.quat_apply_inverse(
-        asset.data.root_quat_w.torch[:, None, :].expand(-1, cur_footvel_translated.shape[1], -1), cur_footvel_translated
-    )
-    foot_lateral_vel = torch.sqrt(torch.sum(torch.square(footvel_in_body_frame[:, :, :2]), dim=2)).view(
-        env.num_envs, -1
-    )
-    reward = torch.sum(foot_lateral_vel * contacts, dim=1)
+    # cur_footvel_translated = asset.data.body_lin_vel_w.torch[
+    #     :, asset_cfg.body_ids, :
+    # ] - asset.data.root_lin_vel_w.torch[:, :].unsqueeze(1)
+    # footvel_in_body_frame = math_utils.quat_apply_inverse(
+    #     asset.data.root_quat_w.torch[:, None, :].expand(-1, cur_footvel_translated.shape[1], -1), cur_footvel_translated
+    # )
+    # foot_lateral_vel = torch.sqrt(torch.sum(torch.square(footvel_in_body_frame[:, :, :2]), dim=2)).view(
+    #     env.num_envs, -1
+    # )
+    # reward = torch.sum(foot_lateral_vel * contacts, dim=1)
     reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 0.7) / 0.7
     return reward
 
@@ -708,5 +727,40 @@ def flat_orientation_l2(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = Scen
     # extract the used quantities (to enable type-hinting)
     asset: RigidObject = env.scene[asset_cfg.name]
     reward = torch.sum(torch.square(asset.data.projected_gravity_b.torch[:, :2]), dim=1)
-    reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 0.7) / 0.7
+    # reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 0.7) / 0.7
+    return reward
+
+
+def feet_support_penalty(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg,
+    min_contact_num: int = 3,
+    command_threshold: float = 0.1,
+) -> torch.Tensor:
+    """Penalize insufficient supporting feet during locomotion."""
+    contact_sensor: ContactSensor = env.scene.sensors[
+        sensor_cfg.name
+    ]
+    # 判断足端接触状态
+    contact = (
+        contact_sensor.data.current_contact_time.torch[
+            :, sensor_cfg.body_ids
+        ] > 0.0
+    )
+    # 统计支撑足数量
+    contact_num = torch.sum(contact, dim=1).float()
+    # 支撑足少于三只时产生惩罚
+    reward = torch.square(
+        torch.clamp(
+            min_contact_num - contact_num,
+            min=0.0
+        )
+    )
+    # 只在运动指令下生效
+    cmd = torch.linalg.norm(
+        env.command_manager.get_command(command_name),
+        dim=1
+    )
+    reward *= (cmd > command_threshold)
     return reward

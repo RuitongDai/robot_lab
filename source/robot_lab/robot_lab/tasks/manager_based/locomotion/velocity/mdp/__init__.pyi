@@ -50,6 +50,7 @@ __all__ = [
     "upward",
     "wheel_vel_penalty",
     "wheel_vel_penalty_without_cmd",
+    "feet_support_penalty",
 ]
 
 from isaaclab.envs.mdp import *
@@ -96,5 +97,6 @@ from .rewards import (
     upward,
     wheel_vel_penalty,
     wheel_vel_penalty_without_cmd,
+    feet_support_penalty,
 )
 from .utils import is_env_assigned_to_terrain, is_robot_on_terrain
